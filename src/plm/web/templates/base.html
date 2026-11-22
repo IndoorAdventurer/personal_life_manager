@@ -287,13 +287,77 @@
    own POST) and are ignored — see _data_version() in app.py.
 
    Auto-reload is suppressed while the user has a form field focused so that
-   in-progress edits are not lost.  The banner lets them reload when ready. */
-(function () {
-  if (!window.EventSource) return;  // old browser — degrade gracefully
+   in-progress edits are not lost.  The banner lets them reload when ready.
 
+   plmPost() is for pages that update themselves after a write instead of
+   reloading: it moves the page's version past the page's own write. */
+(function () {
   var banner = document.getElementById('sse-banner');
-  // Data version this page was rendered with (µs mtime — safe as a JS number)
+  // Data version this page shows (µs mtime — safe as a JS number)
   var pageVersion = {{ data_version() }};
+  var inFlight    = 0;  // plmPost() calls still waiting for their response
+  var heldVersion = 0;  // newest version announced during those calls
+
+  function onVersion(version) {
+    // Already showing this data (or newer) — nothing to reload for
+    if (version <= pageVersion) return;
+    // May be our own write: decide once the response tells us its version
+    if (inFlight) { heldVersion = Math.max(heldVersion, version); return; }
+
+    // Check whether the user is actively typing in a form field
+    var active = document.activeElement;
+    var editing = active && (
+      active.tagName === 'INPUT' ||
+      active.tagName === 'TEXTAREA' ||
+      active.tagName === 'SELECT'
+    );
+
+    if (editing) {
+      // Surface the banner so they can reload at a safe moment
+      if (banner) banner.style.display = 'block';
+    } else {
+      window.location.reload();
+    }
+  }
+
+  /* POST form fields to a route that answers {ok, prev_version, version},
+     without reloading the page.  Requests are sent one at a time so they
+     reach the server in the order they were made.
+
+     prev_version newer than the page means someone else wrote in between, so
+     the page needs a reload after all.  It also reloads when the request
+     fails, to fall back to what the server has. */
+  var queue = Promise.resolve();
+  window.plmPost = function (url, fields) {
+    var body = new FormData();
+    Object.keys(fields).forEach(function (k) { body.append(k, fields[k]); });
+    inFlight++;
+    queue = queue
+      .then(function () {
+        return fetch(url, {
+          method: 'POST',
+          body: body,
+          headers: { Accept: 'application/json' },
+          keepalive: true  // still delivered if the user navigates away
+        });
+      })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data.ok) throw new Error('rejected');  // reason was flashed
+        if (data.prev_version > pageVersion) {
+          heldVersion = Math.max(heldVersion, data.version);
+        } else {
+          pageVersion = data.version;
+        }
+      })
+      .catch(function () { window.location.reload(); })
+      .then(function () {
+        inFlight--;
+        if (!inFlight) { onVersion(heldVersion); heldVersion = 0; }
+      });
+  };
+
+  if (!window.EventSource) return;  // old browser — degrade gracefully
 
   function connect() {
     var es = new EventSource('{{ request.url_for("sse_events") }}');
@@ -307,24 +371,7 @@
 
     es.onmessage = function (e) {
       var parts = e.data.split(' ');
-      if (parts[0] !== 'reload') return;
-      // Already showing this data (or newer) — nothing to reload for
-      if (Number(parts[1]) <= pageVersion) return;
-
-      // Check whether the user is actively typing in a form field
-      var active = document.activeElement;
-      var editing = active && (
-        active.tagName === 'INPUT' ||
-        active.tagName === 'TEXTAREA' ||
-        active.tagName === 'SELECT'
-      );
-
-      if (editing) {
-        // Surface the banner so they can reload at a safe moment
-        if (banner) banner.style.display = 'block';
-      } else {
-        window.location.reload();
-      }
+      if (parts[0] === 'reload') onVersion(Number(parts[1]));
     };
 
     es.onerror = function () {

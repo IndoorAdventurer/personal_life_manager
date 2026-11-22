@@ -407,6 +407,48 @@ def test_move_card_to_position(client: TestClient, store: JsonStore) -> None:
     assert [c.id for c in col.cards] == [second, first]
 
 
+def test_move_card_json_reports_versions(client: TestClient, store: JsonStore) -> None:
+    """An in-place move gets JSON with the data version before and after the write."""
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    wip_col_id = _wip_col_id(store, p.id)
+    before = app_module._data_version()
+
+    resp = client.post(
+        f"/projects/{p.id}/cards/{card_id}/move",
+        data={"target_col_id": wip_col_id},
+        headers={"Accept": "application/json"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["prev_version"] == before
+    assert data["version"] == app_module._data_version()
+    assert data["version"] >= before
+
+    p_updated = store.get_project(p.id)
+    assert p_updated is not None
+    wip_col = next(c for c in p_updated.board.columns if c.id == wip_col_id)
+    assert any(c.id == card_id for c in wip_col.cards)
+
+
+def test_move_card_json_errors(client: TestClient, store: JsonStore) -> None:
+    """Rejected in-place moves answer ok=false instead of redirecting."""
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+
+    for project_id, status in ((p.id, 400), ("no-such-project", 404)):
+        resp = client.post(
+            f"/projects/{project_id}/cards/{card_id}/move",
+            data={"target_col_id": "no-such-column"},
+            headers={"Accept": "application/json"},
+            follow_redirects=False,
+        )
+        assert resp.status_code == status
+        assert resp.json() == {"ok": False}
+
+
 # ---------------------------------------------------------------------------
 # Card deletion
 # ---------------------------------------------------------------------------

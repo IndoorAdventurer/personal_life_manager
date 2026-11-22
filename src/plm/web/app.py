@@ -678,21 +678,37 @@ async def move_card(
     position: int | None = Form(None),
     _: None = Depends(require_auth),
 ) -> Response:
+    # plmPost() in base.html asks for JSON; a plain form submit gets a redirect
+    wants_json = "application/json" in request.headers.get("accept", "")
+    # Read before the project is loaded, so that any write by someone else is
+    # either counted here or part of the project data we are about to load
+    prev_version = _data_version()
+
     project = store.get_project(project_id)
     if project is None:
         _flash(request, "Project not found.", "error")
+        if wants_json:
+            return JSONResponse({"ok": False}, status_code=404)
         return RedirectResponse(url=str(request.url_for("project_list")), status_code=303)
 
     try:
         project.board.move_card(card_id, target_col_id, position)
     except ValueError as exc:
         _flash(request, str(exc), "error")
+        if wants_json:
+            return JSONResponse({"ok": False}, status_code=400)
         return RedirectResponse(
             url=str(request.url_for("project_detail", project_id=project_id)),
             status_code=303,
         )
 
     store.save_project(project)
+    if wants_json:
+        return JSONResponse({
+            "ok": True,
+            "prev_version": prev_version,
+            "version": _data_version(),
+        })
     return RedirectResponse(
         url=str(request.url_for("project_detail", project_id=project_id)),
         status_code=303,

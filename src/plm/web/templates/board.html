@@ -468,7 +468,7 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
             <!-- Move to column (mobile-friendly fallback; also useful on desktop) -->
             <div>
               <div class="card-section-label">Move to</div>
-              <form method="post"
+              <form method="post" class="move-card-form"
                     action="{{ request.url_for('move_card', project_id=project.id, card_id=card.id) }}"
                     style="display:flex; gap:0.3rem">
                 <select name="target_col_id" style="flex:1; min-width:0">
@@ -567,8 +567,9 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
  *   starts, so a plain click still expands a card / opens a column menu.
  * - delayOnTouchOnly: on touch screens a short press-and-hold starts the
  *   drag; a quick swipe still scrolls the board.
- * - After a drop we POST the new position and reload, same as the rest of
- *   the board (the server is the source of truth for order).
+ * - After a card drop we POST the new position and leave the page as is:
+ *   SortableJS already put the card in place. plmPost() (base.html) reloads
+ *   if the server rejects the move. A column drop still reloads.
  */
 const _projectUrl = document.getElementById('board').dataset.projectUrl;
 
@@ -586,8 +587,8 @@ const _sortableDefaults = {
 
 /*
  * Releasing the pointer after a drag also counts as a click on whatever is
- * under it — usually the dragged card's <summary>, which would expand the card
- * for a frame before the page reloads. SortableJS only swallows that click
+ * under it — usually the dragged card's <summary>, which would expand the
+ * card. SortableJS only swallows that click
  * when the item didn't move, so we swallow it ourselves after a real move.
  * The flag is cleared shortly after in case no click follows (e.g. the
  * pointer was released outside the item).
@@ -605,6 +606,33 @@ function _postAndReload(url, fields) {
   for (const [k, v] of Object.entries(fields)) body.append(k, v);
   fetch(url, { method: 'POST', body }).then(() => location.reload());
 }
+
+/*
+ * Bring the parts of the page that depend on a card's column up to date after
+ * the card moved: the column counts and the card's own "Move to" dropdown.
+ */
+function _refreshAfterMove(cardEl) {
+  document.querySelectorAll('.board-col').forEach(col => {
+    col.querySelector('.col-count').textContent =
+      col.querySelectorAll('.kanban-card-wrap').length;
+  });
+  cardEl.querySelector('select[name=target_col_id]').value =
+    cardEl.closest('.board-col').dataset.colId;
+}
+
+// The "Move to" dropdown: the card goes to the end of the chosen column
+document.querySelectorAll('.move-card-form').forEach(form => {
+  form.addEventListener('submit', evt => {
+    evt.preventDefault();
+    const cardEl = form.closest('.kanban-card-wrap');
+    const targetColId = form.elements.target_col_id.value;
+    const target = document.querySelector(
+      `.board-col[data-col-id="${targetColId}"] .col-cards`);
+    target.append(cardEl);
+    _refreshAfterMove(cardEl);
+    plmPost(form.action, { target_col_id: targetColId });
+  });
+});
 
 function _onDragEnd(evt) {
   document.body.classList.remove('sortable-dragging', 'card-dragging');
@@ -632,7 +660,8 @@ document.querySelectorAll('.col-cards').forEach(list => {
       if (!_onDragEnd(evt)) return;
       const cardId = evt.item.dataset.cardId;
       const targetColId = evt.to.closest('.board-col').dataset.colId;
-      _postAndReload(`${_projectUrl}/cards/${cardId}/move`, {
+      _refreshAfterMove(evt.item);
+      plmPost(`${_projectUrl}/cards/${cardId}/move`, {
         target_col_id: targetColId,
         position: evt.newDraggableIndex,
       });
