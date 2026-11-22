@@ -416,6 +416,14 @@ class TestListCards:
         cards = srv.list_cards(project_id=pid, column_id=col_id)["cards"]
         assert cards[0]["tags"] == ["v0.1"]
 
+    def test_includes_deadline(self):
+        pid = _create_project()
+        col_id = _first_column_id(pid)
+        srv.add_card(project_id=pid, column_id=col_id, name="A", deadline="2026-12-01")
+        srv.add_card(project_id=pid, column_id=col_id, name="B")
+        cards = srv.list_cards(project_id=pid, column_id=col_id)["cards"]
+        assert [c["deadline"] for c in cards] == ["2026-12-01", None]
+
     def test_raises_for_unknown_column(self):
         pid = _create_project()
         with pytest.raises(ValueError, match="not found"):
@@ -566,6 +574,21 @@ class TestUpdateCard:
         # [] clears them
         srv.update_card(project_id=pid, card_id=card_id, tags=[])
         assert srv.get_card(project_id=pid, card_id=card_id)["tags"] == []
+
+    def test_deadline_set_keep_and_clear(self):
+        pid = _create_project()
+        col_id = _first_column_id(pid)
+        card_id = srv.add_card(project_id=pid, column_id=col_id, name="T")["card_id"]
+
+        srv.update_card(project_id=pid, card_id=card_id, deadline="2026-12-01")
+        srv.update_card(project_id=pid, card_id=card_id, name="Renamed")
+        assert srv.get_card(project_id=pid, card_id=card_id)["deadline"] == "2026-12-01"
+
+        with pytest.raises(ValueError, match="Invalid deadline"):
+            srv.update_card(project_id=pid, card_id=card_id, deadline="soon")
+
+        srv.update_card(project_id=pid, card_id=card_id, deadline="")
+        assert srv.get_card(project_id=pid, card_id=card_id)["deadline"] is None
 
     def test_stamps_updated_at(self):
         pid = _create_project()

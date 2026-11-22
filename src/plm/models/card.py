@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -27,6 +27,19 @@ def normalize_tags(tags: list[str]) -> list[str]:
     return result
 
 
+def parse_deadline(value: str) -> date | None:
+    """Parse a "YYYY-MM-DD" deadline. Blank means no deadline."""
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError:
+        raise ValueError(
+            f"Invalid deadline {value!r}. Expected format: 'YYYY-MM-DD' (e.g. '2026-12-01')"
+        ) from None
+
+
 class KanbanCard(BaseModel):
     # Validate on assignment too, so `card.tags = [...]` in the web and MCP
     # layers goes through normalize_tags just like construction does
@@ -45,6 +58,9 @@ class KanbanCard(BaseModel):
     # derived from the name, so there's no tag registry to manage. Defaults to
     # empty so cards saved before tags existed still load.
     tags: list[str] = Field(default_factory=list)
+    # A calendar date in the user's local timezone. Optional, so cards saved
+    # before deadlines existed still load.
+    deadline: date | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

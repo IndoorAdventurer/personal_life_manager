@@ -279,6 +279,14 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
   white-space: nowrap;
 }
 
+/* Days-left badge — red on the deadline itself and once it has passed */
+.card-deadline.due {
+  color: #991b1b;
+  background: #fee2e2;
+  border-color: #fca5a5;
+  font-weight: 700;
+}
+
 /* Workload estimate pill */
 .workload-pill {
   display: inline-block;
@@ -407,8 +415,17 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
             <div class="card-summary-body">
               <span class="card-title" title="{{ card.name }}">{{ card.name }}</span>
               {# Indicators above tags, matching the order in the edit form #}
-              {% if card.description or card.logs %}
+              {% if card.deadline or card.description or card.logs %}
               <div class="card-tags">
+                {% if card.deadline %}
+                {% set days_left = (card.deadline - today).days %}
+                <span class="card-indicator card-deadline{% if days_left <= 0 %} due{% endif %}"
+                      title="Deadline: {{ card.deadline.isoformat() }}">&#128197;
+                  {%- if days_left > 0 %} {{ days_left }}d left
+                  {%- elif days_left == 0 %} today
+                  {%- else %} {{ -days_left }}d overdue
+                  {%- endif %}</span>
+                {% endif %}
                 {% if card.description %}
                 <span class="card-indicator" title="Has description">&#128203;</span>
                 {% endif %}
@@ -453,6 +470,12 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
                 <input type="text" name="estimated_workload" autocomplete="off"
                        placeholder="e.g. 2h, small"
                        value="{{ card.estimated_workload if card.estimated_workload else '' }}"
+                       style="width:100%">
+              </div>
+              <div class="form-group" style="margin-bottom:0.35rem">
+                <label>Deadline</label>
+                <input type="date" name="deadline"
+                       value="{{ card.deadline.isoformat() if card.deadline else '' }}"
                        style="width:100%">
               </div>
               <div class="form-group" style="margin-bottom:0.35rem">

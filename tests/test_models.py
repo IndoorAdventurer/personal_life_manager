@@ -6,10 +6,10 @@ We test defaults, validators, and the business-logic methods on KanbanBoard.
 """
 
 import pytest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pydantic import ValidationError
 
-from plm.models.card import CardLog, KanbanCard
+from plm.models.card import CardLog, KanbanCard, parse_deadline
 from plm.models.column import KanbanColumn
 from plm.models.board import KanbanBoard
 from plm.models.project import Project
@@ -101,6 +101,21 @@ class TestKanbanCard:
         card = KanbanCard(name="T")
         card.tags = [" a ", "A", ""]
         assert card.tags == ["a"]
+
+    def test_deadline_defaults_to_none(self):
+        # Cards saved before deadlines existed must still load
+        assert KanbanCard(name="Old").deadline is None
+
+    def test_deadline_survives_json_round_trip(self):
+        card = KanbanCard(name="T", deadline=date(2026, 12, 1))
+        assert KanbanCard.model_validate_json(card.model_dump_json()).deadline == date(2026, 12, 1)
+
+    def test_parse_deadline(self):
+        assert parse_deadline(" 2026-12-01 ") == date(2026, 12, 1)
+        assert parse_deadline("  ") is None
+        for bad in ("2026-02-30", "01-12-2026", "soon"):
+            with pytest.raises(ValueError, match="Invalid deadline"):
+                parse_deadline(bad)
 
 
 # ---------------------------------------------------------------------------

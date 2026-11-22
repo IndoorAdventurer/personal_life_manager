@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 from fastmcp import FastMCP
 
-from plm.models.card import CardLog, KanbanCard
+from plm.models.card import CardLog, KanbanCard, parse_deadline
 from plm.models.column import KanbanColumn
 from plm.models.inbox import InboxNote
 from plm.models.planning import TimeBlock, TimeBlockInput, WeeklyPlan
@@ -342,7 +342,8 @@ def remove_column(project_id: str, column_id: str, force: bool = False) -> dict:
 @mcp.tool()
 def list_cards(project_id: str, column_id: str) -> dict:
     """
-    Return all cards in a specific column (id, name, estimated_workload, tags).
+    Return all cards in a specific column (id, name, estimated_workload, tags,
+    deadline).
 
     Lighter than get_project() when you only need one column's cards.
     If you don't have the column_id yet, call list_columns(project_id) first.
@@ -360,6 +361,7 @@ def list_cards(project_id: str, column_id: str) -> dict:
                 "name": card.name,
                 "estimated_workload": card.estimated_workload,
                 "tags": card.tags,
+                "deadline": card.deadline.isoformat() if card.deadline else None,
             }
             for card in col.cards
         ],
@@ -386,6 +388,7 @@ def add_card(
     description: str = "",
     estimated_workload: str | None = None,
     tags: list[str] | None = None,
+    deadline: str | None = None,
 ) -> dict:
     """
     Add a new card to a specific column.
@@ -398,6 +401,8 @@ def add_card(
     ["v0.1"]. Reuse the exact spelling of tags already on the board (see
     list_cards) — the colour is derived from the name. Whitespace is trimmed
     and case-insensitive duplicates are dropped.
+
+    deadline: due date as "YYYY-MM-DD".
     """
     project = _require_project(project_id)
     col = next((c for c in project.board.columns if c.id == column_id), None)
@@ -409,6 +414,7 @@ def add_card(
         description=description,
         estimated_workload=estimated_workload,
         tags=tags or [],
+        deadline=parse_deadline(deadline or ""),
     )
     col.cards.append(card)
     store.save_project(project)
@@ -464,6 +470,7 @@ def update_card(
     description: str | None = None,
     estimated_workload: str | None = None,
     tags: list[str] | None = None,
+    deadline: str | None = None,
 ) -> dict:
     """
     Update card fields. Only the provided fields are changed.
@@ -474,6 +481,8 @@ def update_card(
     tags replaces the card's whole tag list (pass [] to remove all tags). To
     add one tag, read the current tags first (get_card / list_cards) and pass
     the combined list.
+
+    deadline: due date as "YYYY-MM-DD"; pass "" to remove the deadline.
     """
     project, _col, card = _require_card(project_id, card_id)
     if name is not None:
@@ -484,6 +493,8 @@ def update_card(
         card.estimated_workload = estimated_workload
     if tags is not None:
         card.tags = tags
+    if deadline is not None:
+        card.deadline = parse_deadline(deadline)
     card.updated_at = datetime.now(timezone.utc)
     store.save_project(project)
     return {"ok": True, "card_id": card_id}

@@ -40,13 +40,13 @@ from watchdog.observers import Observer
 
 from plm.colors import PALETTE, palette_index, project_color
 from plm.ical import build_ics
-from plm.models.card import CardLog, KanbanCard, normalize_tags
+from plm.models.card import CardLog, KanbanCard, normalize_tags, parse_deadline
 from plm.models.inbox import InboxNote
 from plm.models.planning import Day, TimeBlock, WeeklyPlan
 from plm.models.profile import BehavioralProfile, ProfileUpdate
 from plm.models.project import Project
 from plm.storage.store import JsonStore
-from plm.timeutil import current_week, today_weekday
+from plm.timeutil import current_week, local_now, today_weekday
 
 # ── 2. Env-var capture (validation happens in main()) ───────────────────────
 # Captured at module level so routes can reference them without re-reading os.environ.
@@ -544,7 +544,11 @@ async def project_detail(
         [tag for col in project.board.columns for card in col.cards for tag in card.tags]
     )
     board_tags.sort(key=str.lower)
-    return _render(request, "board.html", {"project": project, "board_tags": board_tags})
+    return _render(request, "board.html", {
+        "project": project,
+        "board_tags": board_tags,
+        "today": local_now().date(),  # for the days-left badges
+    })
 
 
 @app.post("/projects/{project_id}/cards", name="create_card")
@@ -598,6 +602,8 @@ async def edit_card(
     estimated_workload: str = Form(""),
     # Comma-separated; an empty field clears all tags
     tags: str = Form(""),
+    # "YYYY-MM-DD" from the date input; an empty field clears the deadline
+    deadline: str = Form(""),
     _: None = Depends(require_auth),
 ) -> Response:
     project = store.get_project(project_id)
@@ -614,6 +620,14 @@ async def edit_card(
         )
 
     _col, card = result
+    try:
+        card.deadline = parse_deadline(deadline)
+    except ValueError as exc:
+        _flash(request, str(exc), "error")
+        return RedirectResponse(
+            url=str(request.url_for("project_detail", project_id=project_id)),
+            status_code=303,
+        )
     card.name = name.strip() or card.name   # keep old name if submitted blank
     card.description = description.strip()
     # Empty string → no workload estimate; otherwise store as-is (free text)

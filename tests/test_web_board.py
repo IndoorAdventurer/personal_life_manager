@@ -15,6 +15,7 @@ TODO: these tests were not deeply reviewed by Vincent — worth a closer read at
 
 from __future__ import annotations
 
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -258,6 +259,64 @@ def test_edit_card_blank_tags_clears_them(client: TestClient, store: JsonStore) 
     result = p_updated.board.find_card(card_id)
     assert result is not None
     assert result[1].tags == []
+
+
+def _card_deadline(store: JsonStore, project_id: str, card_id: str) -> date | None:
+    project = store.get_project(project_id)
+    assert project is not None
+    result = project.board.find_card(card_id)
+    assert result is not None
+    return result[1].deadline
+
+
+def test_edit_card_sets_and_clears_deadline(client: TestClient, store: JsonStore) -> None:
+    """The date field sets the deadline; submitting it empty removes it."""
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    url = f"/projects/{p.id}/cards/{card_id}/edit"
+
+    client.post(url, data={"name": "Card", "deadline": "2026-12-01"})
+    assert _card_deadline(store, p.id, card_id) == date(2026, 12, 1)
+
+    client.post(url, data={"name": "Card", "deadline": ""})
+    assert _card_deadline(store, p.id, card_id) is None
+
+
+def test_edit_card_invalid_deadline_flashes_error(client: TestClient, store: JsonStore) -> None:
+    """An unparseable deadline saves nothing."""
+    p = _make_project(store)
+    card_id = _add_card(store, p.id, name="Before")
+
+    resp = client.post(f"/projects/{p.id}/cards/{card_id}/edit",
+                       data={"name": "After", "deadline": "soon"},
+                       follow_redirects=True)
+    assert "Invalid deadline" in resp.text
+    project = store.get_project(p.id)
+    assert project is not None
+    assert project.board.find_card(card_id)[1].name == "Before"
+
+
+@pytest.mark.parametrize(("deadline", "label", "due"), [
+    ("2026-12-04", "3d left", False),
+    ("2026-12-02", "1d left", False),
+    ("2026-12-01", "today", True),
+    ("2026-11-29", "2d overdue", True),
+])
+def test_board_shows_days_left(
+    client: TestClient, store: JsonStore, monkeypatch: pytest.MonkeyPatch,
+    deadline: str, label: str, due: bool,
+) -> None:
+    """The badge counts calendar days in local time."""
+    monkeypatch.setattr(app_module, "local_now",
+                        lambda: datetime(2026, 12, 1, 23, 30, tzinfo=timezone.utc))
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    client.post(f"/projects/{p.id}/cards/{card_id}/edit",
+                data={"name": "Card", "deadline": deadline})
+
+    html = client.get(f"/projects/{p.id}").text
+    assert f"{label}</span>" in html
+    assert ("card-deadline due" in html) is due
 
 
 def test_board_shows_tags_and_suggestions(client: TestClient, store: JsonStore) -> None:
