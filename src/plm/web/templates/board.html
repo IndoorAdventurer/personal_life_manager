@@ -250,6 +250,28 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
   resize: vertical;
   margin-bottom: 0.4rem;
 }
+/* Links to other boards/cards (plm: links); missing = target deleted */
+.card-desc a.plm-link { color: #4f46e5; text-decoration: none; border-bottom: 1px dotted #a5b4fc; }
+.card-desc .plm-link-missing { color: #94a3b8; text-decoration: line-through; }
+/* [[ link picker — fixed so the column's scroll box doesn't clip it */
+.link-picker {
+  position: fixed;
+  z-index: 50;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
+  max-height: 260px;
+  overflow-y: auto;
+  font-size: 0.8rem;
+}
+.link-picker-item { padding: 0.35rem 0.5rem; cursor: pointer; }
+.link-picker-item.active { background: #eef2ff; }
+.link-picker-item.done .link-picker-title { color: #94a3b8; text-decoration: line-through; }
+.link-picker-context { display: block; font-size: 0.7rem; color: #94a3b8; }
+.link-picker-empty { padding: 0.35rem 0.5rem; color: #94a3b8; }
+/* Card opened from a link */
+.kanban-card-wrap.linked > .kanban-card { box-shadow: 0 0 0 2px #818cf8; }
 .card-desc-actions { display: flex; gap: 0.6rem; }
 .card-desc-actions button {
   background: none; border: none; padding: 0;
@@ -433,7 +455,7 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
     <!-- Cards -->
     <div class="col-cards">
       {% for card in col.cards %}
-      <div class="kanban-card-wrap" data-card-id="{{ card.id }}">
+      <div class="kanban-card-wrap" id="card-{{ card.id }}" data-card-id="{{ card.id }}">
 
         <details class="kanban-card">
           <summary>
@@ -642,6 +664,107 @@ const _projectUrl = document.getElementById('board').dataset.projectUrl;
 const _LIST_PREFIX = /^(\s*)([-*+]|(\d+)([.)]))\s+(\[[ xX]\]\s+)?/;
 let _descSuppressClick = false;
 
+/*
+ * [[ link picker for a description line editor. Typing "[[" opens a list of
+ * matching boards and cards (searched on the server as you type); choosing
+ * one replaces "[[query" with "[Title](plm:...)". Arrow keys move, Enter/Tab
+ * choose, Escape closes. Returns { close }.
+ */
+function _descPicker(desc, ta) {
+  const box = document.createElement('div');
+  box.className = 'link-picker';
+  box.hidden = true;
+  document.body.append(box);
+  let results = [];
+  let active = 0;
+  let from = -1;      // index of "[[" in the textarea while open
+  let seq = 0;        // drops responses to older queries
+  let timer = null;
+
+  const close = () => { box.hidden = true; from = -1; clearTimeout(timer); };
+
+  const draw = () => {
+    box.replaceChildren();
+    if (!results.length) {
+      const empty = document.createElement('div');
+      empty.className = 'link-picker-empty';
+      empty.textContent = 'No matching boards or cards';
+      box.append(empty);
+    }
+    results.forEach((r, i) => {
+      const item = document.createElement('div');
+      item.className = 'link-picker-item' + (i === active ? ' active' : '') + (r.done ? ' done' : '');
+      const title = document.createElement('span');
+      title.className = 'link-picker-title';
+      title.textContent = r.title;
+      const ctx = document.createElement('span');
+      ctx.className = 'link-picker-context';
+      ctx.textContent = r.context;
+      item.append(title, ctx);
+      // mousedown, not click: keep focus in the textarea so it doesn't save
+      item.addEventListener('mousedown', (e) => { e.preventDefault(); choose(i); });
+      box.append(item);
+    });
+    const rect = ta.getBoundingClientRect();
+    box.style.left = rect.left + 'px';
+    box.style.top = rect.bottom + 2 + 'px';
+    box.style.width = Math.max(rect.width, 220) + 'px';
+    box.hidden = false;
+    const el = box.children[active];
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  };
+
+  const search = (query) => {
+    const mine = ++seq;
+    const url = desc.dataset.searchUrl + '&q=' + encodeURIComponent(query);
+    fetch(url, { headers: { Accept: 'application/json' } })
+      .then((r) => r.json())
+      .then((data) => {
+        if (mine !== seq || from < 0) return;
+        results = data;
+        active = 0;
+        draw();
+      })
+      .catch(() => {});
+  };
+
+  const choose = (i) => {
+    const r = results[i];
+    if (!r) return;
+    const label = r.title.replace(/[[\]\\]/g, '\\$&');
+    const link = `[${label}](${r.link})`;
+    const caret = ta.selectionStart;
+    ta.value = ta.value.slice(0, from) + link + ta.value.slice(caret);
+    const at = from + link.length;
+    ta.setSelectionRange(at, at);
+    close();
+    ta.dispatchEvent(new Event('input'));  // re-grow
+  };
+
+  ta.addEventListener('input', () => {
+    const before = ta.value.slice(0, ta.selectionStart);
+    const start = before.lastIndexOf('[[');
+    const query = start < 0 ? '' : before.slice(start + 2);
+    if (start < 0 || /[\]\n]/.test(query)) { if (from >= 0) close(); return; }
+    from = start;
+    clearTimeout(timer);
+    timer = setTimeout(() => search(query), 150);
+  });
+
+  ta.addEventListener('keydown', (e) => {
+    if (box.hidden) return;
+    let handled = true;
+    if (e.key === 'ArrowDown') { active = Math.min(active + 1, results.length - 1); draw(); }
+    else if (e.key === 'ArrowUp') { active = Math.max(active - 1, 0); draw(); }
+    else if (e.key === 'Enter' || e.key === 'Tab') { choose(active); }
+    else if (e.key === 'Escape') { close(); }
+    else handled = false;
+    if (handled) { e.preventDefault(); e.stopImmediatePropagation(); }
+  });
+
+  return { close: () => { close(); box.remove(); } };
+}
+
 function _descLines(desc) {
   return desc.dataset.source ? desc.dataset.source.split('\n') : [];
 }
@@ -726,6 +849,8 @@ function _descEdit(desc, opts) {
   ta.rows = 1;
   const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
   ta.addEventListener('input', grow);
+  // Before the editor's own keydown handler, so it sees Enter/Escape first
+  const picker = _descPicker(desc, ta);
   opts.place(ta);
   grow();
   ta.focus();
@@ -738,6 +863,7 @@ function _descEdit(desc, opts) {
     if (done) return;
     done = true;
     desc._editing = null;
+    picker.close();
     const value = valueOverride !== undefined ? valueOverride : ta.value;
     const untouched = insert ? (value.trim() === '' || value === initial) : value === orig;
     if (untouched) {
@@ -794,6 +920,20 @@ function _descEdit(desc, opts) {
     }
   });
 }
+
+// A link to a card (#card-<id>) opens that card and scrolls it into view —
+// on load, and when a link on this board changes only the hash.
+function _openLinkedCard() {
+  const m = location.hash.match(/^#card-([\w-]+)$/);
+  const wrap = m && document.getElementById('card-' + m[1]);
+  if (!wrap) return;
+  document.querySelectorAll('.kanban-card-wrap.linked').forEach((w) => w.classList.remove('linked'));
+  wrap.classList.add('linked');
+  wrap.querySelector('details.kanban-card').open = true;
+  wrap.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+}
+window.addEventListener('hashchange', _openLinkedCard);
+_openLinkedCard();
 
 // While a line is being edited, a press elsewhere in the description saves it
 // first and then acts on what was pressed — without the textarea losing focus

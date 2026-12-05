@@ -48,6 +48,7 @@ from plm.models.project import Project
 from plm.storage.store import JsonStore
 from plm.timeutil import current_week, local_now, today_weekday
 from plm.web.description import render_description, replace_lines, toggle_task
+from plm.web.link_search import search_link_targets
 
 # ── 2. Env-var capture (validation happens in main()) ───────────────────────
 # Captured at module level so routes can reference them without re-reading os.environ.
@@ -361,6 +362,32 @@ def _flash(request: Request, message: str, category: str = "info") -> None:
     request.session["flash"] = {"message": message, "category": category}
 
 
+class _LinkResolver:
+    """Resolves plm: link targets to (current title, URL) for card descriptions.
+
+    Loads all projects on first use and keeps them for this request.
+    """
+
+    def __init__(self, request: Request) -> None:
+        self._request = request
+        self._projects: dict[str, Project] | None = None
+
+    def __call__(self, target: str) -> tuple[str, str] | None:
+        if self._projects is None:
+            self._projects = {p.id: p for p in store.list_projects()}
+        project_id, _, card_id = target.partition("/")
+        project = self._projects.get(project_id)
+        if project is None:
+            return None
+        url = str(self._request.url_for("project_detail", project_id=project_id))
+        if not card_id:
+            return project.name, url
+        found = project.board.find_card(card_id)
+        if found is None:
+            return None
+        return found[1].name, f"{url}#card-{card_id}"
+
+
 def _render(request: Request, template_name: str, ctx: dict) -> HTMLResponse:
     """
     Render *template_name* with *ctx*.
@@ -551,6 +578,7 @@ async def project_detail(
         "project": project,
         "board_tags": board_tags,
         "today": local_now().date(),  # for the days-left badges
+        "links": _LinkResolver(request),
     })
 
 
@@ -673,7 +701,7 @@ async def _edit_description(
     card.updated_at = datetime.now(timezone.utc)
     store.save_project(project)
     html = templates.get_template("_card_description.html").render(
-        request=request, project=project, card=card
+        request=request, project=project, card=card, links=_LinkResolver(request)
     )
     return JSONResponse({
         "ok": True,
@@ -725,6 +753,21 @@ async def toggle_card_task(
         request, project_id, card_id,
         lambda old: toggle_task(old, line, expected),
     )
+
+
+@app.get("/link-targets", name="link_targets")
+async def link_targets(
+    q: str = "",
+    # The board being edited; its cards rank first
+    project_id: str | None = None,
+    _: None = Depends(require_auth),
+) -> JSONResponse:
+    """Boards and cards matching `q`, for the description editor's [[ picker."""
+    results = search_link_targets(store.list_projects(), q, project_id)
+    return JSONResponse([
+        {"title": t.title, "context": t.context, "link": t.link, "done": t.done}
+        for t in results
+    ])
 
 
 @app.post("/projects/{project_id}/cards/{card_id}/log", name="add_card_log")

@@ -1,8 +1,9 @@
 {# Card description: rendered markdown, edited in place by the card-desc script in board.html #}
 <div class="card-desc" data-source="{{ card.description }}"
      data-lines-url="{{ request.url_for('edit_card_description_lines', project_id=project.id, card_id=card.id) }}"
-     data-toggle-url="{{ request.url_for('toggle_card_task', project_id=project.id, card_id=card.id) }}">
-  {% if card.description %}{{ card.description | card_markdown }}{% endif %}
+     data-toggle-url="{{ request.url_for('toggle_card_task', project_id=project.id, card_id=card.id) }}"
+     data-search-url="{{ request.url_for('link_targets') }}?project_id={{ project.id }}">
+  {% if card.description %}{{ card.description | card_markdown(links) }}{% endif %}
   <div class="card-desc-actions">
     <button type="button" class="card-desc-add">+ Add</button>
     {% if card.description %}<button type="button" class="card-desc-source">Edit all</button>{% endif %}

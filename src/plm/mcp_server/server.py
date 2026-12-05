@@ -375,6 +375,11 @@ def get_card(project_id: str, card_id: str) -> dict:
 
     Use this when you need to read a card's description or log history.
     list_cards() is lighter if you only need names and ids.
+
+    Card descriptions are markdown. Links to other boards and cards use
+    plm: targets: [Title](plm:<project_id>) for a board and
+    [Title](plm:<project_id>/<card_id>) for a card — read them with
+    get_project / get_card.
     """
     _project, _col, card = _require_card(project_id, card_id)
     return card.model_dump(mode="json")
@@ -403,6 +408,8 @@ def add_card(
     and case-insensitive duplicates are dropped.
 
     deadline: due date as "YYYY-MM-DD".
+
+    description: markdown; see get_card for links to other boards and cards.
     """
     project = _require_project(project_id)
     col = next((c for c in project.board.columns if c.id == column_id), None)
@@ -483,6 +490,8 @@ def update_card(
     the combined list.
 
     deadline: due date as "YYYY-MM-DD"; pass "" to remove the deadline.
+
+    description: markdown; see get_card for links to other boards and cards.
     """
     project, _col, card = _require_card(project_id, card_id)
     if name is not None:

@@ -12,6 +12,7 @@ raw text.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import NamedTuple
 
 from markdown_it import MarkdownIt
@@ -22,6 +23,10 @@ from mdit_py_plugins.tasklists import tasklists_plugin
 # html=False: raw HTML in a description is escaped, not passed through.
 # markdown-it also rejects javascript:/vbscript:/data: link targets by default.
 _md = MarkdownIt("commonmark", {"html": False}).use(tasklists_plugin)
+
+# Resolves a plm: link target ("<project_id>" or "<project_id>/<card_id>") to
+# (current title, URL), or None if it no longer exists
+LinkResolver = Callable[[str], "tuple[str, str] | None"]
 
 # A task-list line: list marker, then "[ ]" / "[x]" / "[X]" followed by whitespace
 _TASK_RE = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s)")
@@ -55,7 +60,40 @@ def _nested_list_start(tokens: list[Token], i: int) -> int | None:
     return None
 
 
-def render_description(text: str) -> Markup:
+def _resolve_links(children: list[Token], resolve: LinkResolver | None) -> None:
+    """Point plm: links at their page and show the target's current title.
+
+    Links whose target is gone become a span with the stored label.
+    """
+    i = 0
+    while i < len(children):
+        tok = children[i]
+        href = tok.attrGet("href") if tok.type == "link_open" else None
+        if not (isinstance(href, str) and href.startswith("plm:")):
+            i += 1
+            continue
+        close = next(
+            j for j in range(i + 1, len(children))
+            if children[j].type == "link_close" and children[j].level == tok.level
+        )
+        target = resolve(href[len("plm:"):]) if resolve else None
+        if target is None:
+            tok.tag = children[close].tag = "span"
+            del tok.attrs["href"]
+            tok.attrSet("class", "plm-link-missing")
+            tok.attrSet("title", "Linked board or card no longer exists")
+        else:
+            title, url = target
+            tok.attrSet("href", url)
+            tok.attrSet("class", "plm-link")
+            label = Token("text", "", 0)
+            label.content = title
+            children[i + 1:close] = [label]
+            close = i + 2
+        i = close + 1
+
+
+def render_description(text: str, resolve: LinkResolver | None = None) -> Markup:
     """Render a description to HTML with source-line attributes.
 
     - data-block-start/-end: every top-level block (used to place new blocks)
@@ -63,6 +101,8 @@ def render_description(text: str) -> Markup:
       or a list item's own lines (without its nested list)
     - data-item-end: for list items, the end of the item including nested lists
     - data-line: a task checkbox's line
+
+    plm: links are resolved with `resolve`; see _resolve_links.
     """
     lines = _lines(text)
     tokens = _md.parse("\n".join(lines))
@@ -83,6 +123,7 @@ def render_description(text: str) -> Markup:
             tok.attrSet("data-item-end", str(_trim(start, end, lines)))
         # Task items: the plugin puts the checkbox first in the inline children
         if tok.type == "inline" and tok.children:
+            _resolve_links(tok.children, resolve)
             first = tok.children[0]
             if first.type == "html_inline" and "task-list-item-checkbox" in first.content:
                 first.content = first.content.replace(

@@ -89,3 +89,25 @@ def test_replace_lines_append_adds_separate_block() -> None:
 def test_replace_lines_rejects_stale_range() -> None:
     with pytest.raises(ValueError):
         replace_lines(DESC, 0, 1, "Outro", "x")
+
+
+def _resolver(target: str):
+    return ("Live title", "/projects/p#card-c") if target == "p/c" else None
+
+
+def test_render_plm_link_shows_live_title_and_page_url() -> None:
+    html = render_description("see [old label](plm:p/c)", _resolver)
+    assert '<a href="/projects/p#card-c" class="plm-link">Live title</a>' in html
+    assert "old label" not in html
+
+
+def test_render_missing_plm_link_keeps_label_without_href() -> None:
+    html = render_description("[gone](plm:x/y)", _resolver)
+    assert '<span class="plm-link-missing"' in html
+    assert ">gone</span>" in html
+    assert "href" not in html
+
+
+def test_render_leaves_other_links_alone() -> None:
+    html = render_description("[w](https://example.com)", _resolver)
+    assert '<a href="https://example.com">w</a>' in html

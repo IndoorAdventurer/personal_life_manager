@@ -782,3 +782,23 @@ def test_edit_description_lines_route_rejects_stale_edit(
                        data={"start": "0", "end": "1", "expected": "old", "text": "x"})
     assert resp.status_code == 409
     assert _card(store, p.id, card_id).description == "one"
+
+
+def test_board_renders_plm_card_link_with_live_title(
+    client: TestClient, store: JsonStore
+) -> None:
+    p = _make_project(store)
+    target_id = _add_card(store, p.id, name="Target card")
+    card_id = _add_card(store, p.id)
+    _set_description(store, p.id, card_id, f"see [old](plm:{p.id}/{target_id})")
+    html = client.get(f"/projects/{p.id}").text
+    assert f'#card-{target_id}" class="plm-link">Target card</a>' in html
+    assert f'id="card-{target_id}"' in html
+
+
+def test_link_targets_route(client: TestClient, store: JsonStore) -> None:
+    p = _make_project(store, name="Groceries")
+    card_id = _add_card(store, p.id, name="Buy milk")
+    data = client.get("/link-targets", params={"q": "milk", "project_id": p.id}).json()
+    assert data == [{"title": "Buy milk", "context": "Groceries · Todo",
+                     "link": f"plm:{p.id}/{card_id}", "done": False}]
