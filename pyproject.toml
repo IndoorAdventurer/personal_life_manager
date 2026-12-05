@@ -29,6 +29,10 @@ dependencies = [
     # for display in the Profile page.  Server-side rendering keeps the template
     # simple and avoids shipping a JS markdown library to the browser.
     "markdown>=3.0",
+    # markdown-it-py + mdit-py-plugins: card descriptions (CommonMark + task lists),
+    # with source line numbers for in-place block editing — see plm.web.description.
+    "markdown-it-py>=3.0",
+    "mdit-py-plugins>=0.4",
     # tzdata: IANA timezone database for zoneinfo (PLM_TIMEZONE).  python:3.12-slim
     # ships without /usr/share/zoneinfo, so zoneinfo falls back to this package.
     "tzdata",

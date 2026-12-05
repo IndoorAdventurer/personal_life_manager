@@ -705,3 +705,80 @@ def test_reorder_unknown_column_flashes_error(client: TestClient, store: JsonSto
     )
     assert resp.status_code == 200
     assert "not found" in resp.text.lower()
+
+
+# ---------------------------------------------------------------------------
+# Card description (in-place editing)
+# ---------------------------------------------------------------------------
+
+def _card(store: JsonStore, project_id: str, card_id: str) -> KanbanCard:
+    p = store.get_project(project_id)
+    assert p is not None
+    result = p.board.find_card(card_id)
+    assert result is not None
+    return result[1]
+
+
+def _set_description(store: JsonStore, project_id: str, card_id: str, text: str) -> None:
+    p = store.get_project(project_id)
+    assert p is not None
+    p.board.find_card(card_id)[1].description = text  # type: ignore[index]
+    store.save_project(p)
+
+
+def test_edit_card_without_description_field_keeps_description(
+    client: TestClient, store: JsonStore
+) -> None:
+    """The board's edit form has no description field; saving it keeps the description."""
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    _set_description(store, p.id, card_id, "keep me")
+    client.post(f"/projects/{p.id}/cards/{card_id}/edit", data={"name": "x"},
+                follow_redirects=False)
+    assert _card(store, p.id, card_id).description == "keep me"
+
+
+def test_board_renders_description_as_markdown(client: TestClient, store: JsonStore) -> None:
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    _set_description(store, p.id, card_id, "**bold**\n\n- [ ] task")
+    html = client.get(f"/projects/{p.id}").text
+    assert "<strong>bold</strong>" in html
+    assert 'class="task-list-item-checkbox" data-line="2"' in html
+
+
+def test_toggle_card_task_route(client: TestClient, store: JsonStore) -> None:
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    _set_description(store, p.id, card_id, "- [ ] task")
+    resp = client.post(f"/projects/{p.id}/cards/{card_id}/description/toggle",
+                       data={"line": "0", "expected": "- [ ] task"},
+                       headers={"Accept": "application/json"})
+    data = resp.json()
+    assert data["ok"] is True
+    assert 'checked="checked"' in data["html"]
+    assert _card(store, p.id, card_id).description == "- [x] task"
+
+
+def test_edit_description_lines_route(client: TestClient, store: JsonStore) -> None:
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    _set_description(store, p.id, card_id, "one\n\ntwo")
+    resp = client.post(f"/projects/{p.id}/cards/{card_id}/description/lines",
+                       data={"start": "2", "end": "3", "expected": "two", "text": "TWO"})
+    data = resp.json()
+    assert data["ok"] is True
+    assert (data["start"], data["end"], data["shift"]) == (2, 3, 0)
+    assert _card(store, p.id, card_id).description == "one\n\nTWO"
+
+
+def test_edit_description_lines_route_rejects_stale_edit(
+    client: TestClient, store: JsonStore
+) -> None:
+    p = _make_project(store)
+    card_id = _add_card(store, p.id)
+    _set_description(store, p.id, card_id, "one")
+    resp = client.post(f"/projects/{p.id}/cards/{card_id}/description/lines",
+                       data={"start": "0", "end": "1", "expected": "old", "text": "x"})
+    assert resp.status_code == 409
+    assert _card(store, p.id, card_id).description == "one"

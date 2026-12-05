@@ -230,6 +230,32 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
   letter-spacing: 0.05em;
   margin-bottom: 0.2rem;
 }
+/* Card description — rendered markdown; blocks become editable on click */
+.card-desc { font-size: 0.85rem; color: #334155; overflow-wrap: anywhere; }
+.card-desc > :first-child { margin-top: 0; }
+.card-desc p, .card-desc ul, .card-desc ol, .card-desc pre { margin: 0 0 0.4rem; }
+.card-desc ul, .card-desc ol { padding-left: 1.2rem; }
+.card-desc ul.contains-task-list { list-style: none; padding-left: 0.2rem; }
+.card-desc ul.contains-task-list ul.contains-task-list { padding-left: 1.2rem; }
+.card-desc li > p { margin: 0; }
+.card-desc pre { background: #f1f5f9; padding: 0.4rem; border-radius: 4px; overflow-x: auto; }
+.card-desc code { font-size: 0.8rem; }
+.card-desc [data-start] { cursor: text; border-radius: 3px; }
+.card-desc [data-start]:hover { background: #f8fafc; }
+.card-desc .task-list-item-checkbox { margin-right: 0.3rem; cursor: pointer; }
+.card-desc-editor {
+  width: 100%;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  resize: vertical;
+  margin-bottom: 0.4rem;
+}
+.card-desc-actions { display: flex; gap: 0.6rem; }
+.card-desc-actions button {
+  background: none; border: none; padding: 0;
+  font-size: 0.75rem; color: #94a3b8; cursor: pointer;
+}
+.card-desc-actions button:hover { color: #475569; }
 /* Log entry list */
 .log-list {
   list-style: none;
@@ -453,6 +479,11 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
           <!-- Expanded card body -->
           <div class="card-body">
 
+            <div>
+              <div class="card-section-label">Description</div>
+              {% include "_card_description.html" %}
+            </div>
+
             <!-- Edit form -->
             <form method="post"
                   action="{{ request.url_for('edit_card', project_id=project.id, card_id=card.id) }}">
@@ -460,10 +491,6 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
                 <label>Title</label>
                 <input type="text" name="name" value="{{ card.name }}" required autocomplete="off"
                        style="width:100%">
-              </div>
-              <div class="form-group" style="margin-bottom:0.35rem">
-                <label>Description</label>
-                <textarea name="description" style="width:100%">{{ card.description }}</textarea>
               </div>
               <div class="form-group" style="margin-bottom:0.35rem">
                 <label>Time estimate</label>
@@ -595,6 +622,209 @@ body.card-dragging .col-cards:not(:has(.kanban-card-wrap)) {
  *   if the server rejects the move. A column drop still reloads.
  */
 const _projectUrl = document.getElementById('board').dataset.projectUrl;
+
+/*
+ * Card descriptions — edited one line at a time, in place.
+ *
+ * - Click a line (paragraph, heading, list item without its nested items, or
+ *   a whole code block) to edit its source in a textarea.
+ * - Enter saves and opens a new line below: the next list item (unchecked for
+ *   checklists), or a new paragraph. Enter on an empty list item ends the list.
+ *   Shift+Enter adds a line break; inside code blocks and "Edit all", Enter does.
+ * - Clicking another line saves and switches to it; Escape or clicking
+ *   outside the description saves and stops editing. An emptied line is removed.
+ * - Click a checkbox to toggle it.
+ *
+ * Each save sends the lines' text as the page saw it; the server rejects it if
+ * the description changed meanwhile. The response's HTML replaces the whole
+ * .card-desc, and its start/end/shift tell where editing continues.
+ */
+const _LIST_PREFIX = /^(\s*)([-*+]|(\d+)([.)]))\s+(\[[ xX]\]\s+)?/;
+let _descSuppressClick = false;
+
+function _descLines(desc) {
+  return desc.dataset.source ? desc.dataset.source.split('\n') : [];
+}
+
+// POST an edit; then(newDesc, data) runs on the replacement element
+function _descSave(desc, url, fields, then) {
+  desc.dataset.saving = '1';
+  plmPost(url, fields, (data) => {
+    const tmp = document.createElement('div');
+    tmp.innerHTML = data.html;
+    const fresh = tmp.firstElementChild;
+    desc.replaceWith(fresh);
+    if (then) then(fresh, data);
+  });
+}
+
+// What a click on `target` asks for, described by line numbers so it can be
+// replayed on the re-rendered description after a save.
+function _descAction(desc, target) {
+  if (target.matches('input.task-list-item-checkbox')) {
+    return { kind: 'toggle', line: Number(target.dataset.line) };
+  }
+  if (target.closest('.card-desc-add')) return { kind: 'add' };
+  if (target.closest('.card-desc-source')) return { kind: 'all' };
+  const unit = target.closest('[data-start]');
+  if (unit && desc.contains(unit)) return { kind: 'unit', start: Number(unit.dataset.start) };
+  return null;
+}
+
+// Place `node` among the top-level blocks so it sits at source line `line`
+function _descPlaceBlock(desc, node, line) {
+  const before = [...desc.children].find((child) => {
+    if (child.classList.contains('card-desc-actions')) return true;
+    const tagged = child.dataset.blockStart ? child : child.querySelector('[data-block-start]');
+    return tagged && Number(tagged.dataset.blockStart) >= line;
+  });
+  desc.insertBefore(node, before || null);
+}
+
+function _descRun(desc, act) {
+  const lines = _descLines(desc);
+  if (act.kind === 'toggle') {
+    _descSave(desc, desc.dataset.toggleUrl, { line: act.line, expected: lines[act.line] });
+  } else if (act.kind === 'add') {
+    _descEdit(desc, { start: lines.length, end: lines.length, asBlock: true,
+                      place: (ta) => _descPlaceBlock(desc, ta, lines.length) });
+  } else if (act.kind === 'all') {
+    _descEdit(desc, { start: 0, end: lines.length, multiline: true,
+                      place: (ta) => desc.replaceChildren(ta) });
+  } else if (act.kind === 'unit') {
+    const el = desc.querySelector(`[data-start="${act.start}"]`);
+    if (!el) return;
+    const opts = { start: act.start, end: Number(el.dataset.end), el: el };
+    if (el.tagName === 'LI') {
+      opts.itemEnd = Number(el.dataset.itemEnd);
+      // Replace the item's own content; keep its nested list visible
+      opts.place = (ta) => {
+        const nested = [...el.children].find((c) => c.tagName === 'UL' || c.tagName === 'OL');
+        [...el.childNodes].filter((n) => n !== nested).forEach((n) => n.remove());
+        el.insertBefore(ta, nested || null);
+      };
+    } else {
+      opts.multiline = el.tagName === 'CODE' || el.tagName === 'PRE';
+      opts.place = (ta) => (el.tagName === 'CODE' ? el.closest('pre') : el).replaceWith(ta);
+    }
+    _descEdit(desc, opts);
+  }
+}
+
+/* Open a textarea for source lines [start, end) (start == end inserts).
+   opts: place(ta), prefill, asBlock, multiline, itemEnd, el */
+function _descEdit(desc, opts) {
+  const lines = _descLines(desc);
+  const orig = lines.slice(opts.start, opts.end).join('\n');
+  const insert = opts.start === opts.end;
+  const initial = opts.prefill !== undefined ? opts.prefill : orig;
+  const stash = desc.innerHTML;
+
+  const ta = document.createElement('textarea');
+  ta.className = 'card-desc-editor';
+  ta.value = initial;
+  ta.rows = 1;
+  const grow = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 2 + 'px'; };
+  ta.addEventListener('input', grow);
+  opts.place(ta);
+  grow();
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+
+  let done = false;
+  // Save (unless nothing changed), then run next(desc, shift) on the result.
+  // shift: how far lines after this range moved; delta: -1 to drop the line.
+  const finish = (next, valueOverride) => {
+    if (done) return;
+    done = true;
+    desc._editing = null;
+    const value = valueOverride !== undefined ? valueOverride : ta.value;
+    const untouched = insert ? (value.trim() === '' || value === initial) : value === orig;
+    if (untouched) {
+      desc.innerHTML = stash;
+      if (next) next(desc, { start: opts.start, end: opts.end, shift: 0 });
+      return;
+    }
+    ta.disabled = true;
+    _descSave(desc, desc.dataset.linesUrl,
+              { start: opts.start, end: opts.end, expected: orig, text: value,
+                as_block: opts.asBlock ? 'true' : 'false' },
+              next ? (fresh, data) => next(fresh, data) : null);
+  };
+  desc._editing = { finish: finish, end: opts.end };
+
+  ta.addEventListener('blur', () => finish(null));
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); finish(null); return; }
+    if (e.key !== 'Enter' || e.shiftKey || opts.multiline) return;
+    e.preventDefault();
+    const value = ta.value;
+    const m = value.match(_LIST_PREFIX);
+    if (insert && value.trim() === '') { finish(null); return; }
+
+    if (m && value.trim() === m[0].trim()) {
+      // Empty list item: drop it and continue with a paragraph after the list
+      finish((fresh, r) => {
+        const at = r.start;
+        _descEdit(fresh, { start: at, end: at, asBlock: true,
+                           place: (t) => _descPlaceBlock(fresh, t, at) });
+      }, '');
+    } else if (m) {
+      // Next list item, after this item's nested items, at the same indent
+      const marker = m[3] ? (Number(m[3]) + 1) + m[4] : m[2];
+      const prefix = m[1] + marker + ' ' + (m[5] ? '[ ] ' : '');
+      const itemEnd = opts.itemEnd !== undefined ? opts.itemEnd : opts.end;
+      finish((fresh, r) => {
+        const at = itemEnd + r.shift;
+        const prev = fresh.querySelector(`li[data-start="${r.start}"]`);
+        _descEdit(fresh, { start: at, end: at, prefill: prefix, place: (t) => {
+          const li = document.createElement('li');
+          li.className = 'task-list-item';
+          li.append(t);
+          if (prev) prev.after(li); else _descPlaceBlock(fresh, li, at);
+        } });
+      });
+    } else {
+      // New paragraph after this one
+      finish((fresh, r) => {
+        const at = opts.end + r.shift;
+        _descEdit(fresh, { start: at, end: at, asBlock: true,
+                           place: (t) => _descPlaceBlock(fresh, t, at) });
+      });
+    }
+  });
+}
+
+// While a line is being edited, a press elsewhere in the description saves it
+// first and then acts on what was pressed — without the textarea losing focus
+// (which would save on blur and swallow the click).
+document.getElementById('board').addEventListener('mousedown', (e) => {
+  const desc = e.target.closest('.card-desc');
+  if (!desc || !desc._editing || e.target.closest('textarea')) return;
+  const act = _descAction(desc, e.target);
+  if (!act || e.target.closest('a')) return;
+  e.preventDefault();
+  _descSuppressClick = true;
+  const editedEnd = desc._editing.end;
+  desc._editing.finish((fresh, r) => {
+    // Lines below the saved range moved by r.shift
+    if (act.start !== undefined && act.start >= editedEnd) act.start += r.shift;
+    if (act.line !== undefined && act.line >= editedEnd) act.line += r.shift;
+    _descRun(fresh, act);
+  });
+});
+
+document.getElementById('board').addEventListener('click', (e) => {
+  if (_descSuppressClick) {
+    _descSuppressClick = false;
+    if (e.target.matches('input[type=checkbox]')) e.preventDefault();
+    return;
+  }
+  const desc = e.target.closest('.card-desc');
+  if (!desc || desc.dataset.saving || desc._editing || e.target.closest('textarea, a')) return;
+  const act = _descAction(desc, e.target);
+  if (act) _descRun(desc, act);
+});
 
 const _sortableDefaults = {
   animation: 150,

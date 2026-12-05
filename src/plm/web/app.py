@@ -47,6 +47,7 @@ from plm.models.profile import BehavioralProfile, ProfileUpdate
 from plm.models.project import Project
 from plm.storage.store import JsonStore
 from plm.timeutil import current_week, local_now, today_weekday
+from plm.web.description import render_description, replace_lines, toggle_task
 
 # ── 2. Env-var capture (validation happens in main()) ───────────────────────
 # Captured at module level so routes can reference them without re-reading os.environ.
@@ -65,6 +66,8 @@ templates = Jinja2Templates(directory=str(_templates_dir))
 # Register a Jinja2 filter so templates can render markdown with {{ text | markdown | safe }}.
 # _md.markdown() returns an HTML string; Jinja2's `safe` marks it trusted for output.
 templates.env.filters["markdown"] = lambda text: _md.markdown(text or "")
+# Card descriptions: markdown with source-line attributes for in-place editing
+templates.env.filters["card_markdown"] = render_description
 
 # _waiting / _loop: used by the SSE endpoint (sub-chunk 8d).
 # Each connected browser tab registers an asyncio.Event here; the watchdog
@@ -598,7 +601,9 @@ async def edit_card(
     card_id: str,
     request: Request,
     name: str = Form(...),
-    description: str = Form(""),
+    # Omitted by the board's edit form (the description is edited in place);
+    # None leaves it unchanged
+    description: str | None = Form(None),
     estimated_workload: str = Form(""),
     # Comma-separated; an empty field clears all tags
     tags: str = Form(""),
@@ -629,7 +634,8 @@ async def edit_card(
             status_code=303,
         )
     card.name = name.strip() or card.name   # keep old name if submitted blank
-    card.description = description.strip()
+    if description is not None:
+        card.description = description.strip()
     # Empty string → no workload estimate; otherwise store as-is (free text)
     card.estimated_workload = estimated_workload.strip() or None
     # Trimming / dedupe happens in the model's validator
@@ -639,6 +645,85 @@ async def edit_card(
     return RedirectResponse(
         url=str(request.url_for("project_detail", project_id=project_id)),
         status_code=303,
+    )
+
+
+async def _edit_description(
+    request: Request, project_id: str, card_id: str, edit, extra: dict | None = None
+) -> JSONResponse:
+    """Apply `edit(old_text) -> new_text` to a card description.
+
+    Answers plmPost()'s {ok, prev_version, version} plus the re-rendered
+    description HTML and `extra` (read after `edit` ran). Failures are flashed
+    and answered with ok=False.
+    """
+    # Read before the project is loaded — see move_card
+    prev_version = _data_version()
+    project = store.get_project(project_id)
+    result = project.board.find_card(card_id) if project else None
+    if result is None:
+        _flash(request, "Card not found.", "error")
+        return JSONResponse({"ok": False}, status_code=404)
+    _col, card = result
+    try:
+        card.description = edit(card.description)
+    except ValueError as exc:
+        _flash(request, str(exc), "error")
+        return JSONResponse({"ok": False}, status_code=409)
+    card.updated_at = datetime.now(timezone.utc)
+    store.save_project(project)
+    html = templates.get_template("_card_description.html").render(
+        request=request, project=project, card=card
+    )
+    return JSONResponse({
+        "ok": True,
+        "prev_version": prev_version,
+        "version": _data_version(),
+        "html": html,
+        **(extra or {}),
+    })
+
+
+@app.post("/projects/{project_id}/cards/{card_id}/description/lines",
+          name="edit_card_description_lines")
+async def edit_card_description_lines(
+    project_id: str,
+    card_id: str,
+    request: Request,
+    start: int = Form(...),
+    end: int = Form(...),
+    # The current text of lines [start, end), as the page saw it
+    expected: str = Form(""),
+    text: str = Form(""),
+    # Insert as a separate block (blank lines around it)
+    as_block: bool = Form(False),
+    _: None = Depends(require_auth),
+) -> JSONResponse:
+    # Where the new lines ended up, for the page to continue editing from
+    info: dict = {}
+
+    def edit(old: str) -> str:
+        result = replace_lines(old, start, end, expected, text, as_block)
+        info.update(start=result.start, end=result.end, shift=result.shift)
+        return result.text
+
+    return await _edit_description(request, project_id, card_id, edit, info)
+
+
+@app.post("/projects/{project_id}/cards/{card_id}/description/toggle",
+          name="toggle_card_task")
+async def toggle_card_task(
+    project_id: str,
+    card_id: str,
+    request: Request,
+    line: int = Form(...),
+    # The current text of `line`, as the page saw it
+    expected: str = Form(""),
+    _: None = Depends(require_auth),
+) -> JSONResponse:
+    return await _edit_description(
+        request, project_id, card_id,
+        lambda old: toggle_task(old, line, expected),
     )
 
 

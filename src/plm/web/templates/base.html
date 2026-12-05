@@ -322,14 +322,14 @@
   }
 
   /* POST form fields to a route that answers {ok, prev_version, version},
-     without reloading the page.  Requests are sent one at a time so they
+     without reloading the page.  onData, if given, gets the parsed response.  Requests are sent one at a time so they
      reach the server in the order they were made.
 
      prev_version newer than the page means someone else wrote in between, so
      the page needs a reload after all.  It also reloads when the request
      fails, to fall back to what the server has. */
   var queue = Promise.resolve();
-  window.plmPost = function (url, fields) {
+  window.plmPost = function (url, fields, onData) {
     var body = new FormData();
     Object.keys(fields).forEach(function (k) { body.append(k, fields[k]); });
     inFlight++;
@@ -350,6 +350,7 @@
         } else {
           pageVersion = data.version;
         }
+        if (onData) onData(data);
       })
       .catch(function () { window.location.reload(); })
       .then(function () {
