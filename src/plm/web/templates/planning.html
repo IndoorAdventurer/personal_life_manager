@@ -1174,6 +1174,9 @@ main { max-width: 1400px; }
   // Distinguishes a true click (never moved → show popup) from a drag that
   // happens to end at the original position (moved + returned → cancel silently).
   let moveEverMoved = false;
+  // Mouse press in select mode: null otherwise, else whether the block was
+  // already selected — a press without movement then toggles it.
+  let moveSelectPress = null;
   let moveOrigIdx   = 0;      // anchor's original day-column index
   let moveDayDelta  = 0;      // current day shift applied to the whole group
   // The other selected blocks: {el, dayIdx, start, dur, pend} each, where pend
@@ -1325,10 +1328,19 @@ main { max-width: 1400px; }
         e.preventDefault();
         hidePopup();
 
-        // Modifier-click or select mode → toggle selection, no drag/popup.
-        // Also reached by a tap in select mode (mobile synthesises mousedown).
-        if (e.ctrlKey || e.metaKey || e.shiftKey || selectMode) {
+        // Modifier-click → toggle selection, no drag/popup
+        if (e.ctrlKey || e.metaKey || e.shiftKey) {
           toggleSelected(blockEl.dataset.blockId);
+          return;
+        }
+
+        // Select mode: a drag moves the selection (with this block); a press
+        // without movement toggles the block. Also reached by a tap in select
+        // mode (mobile synthesises mousedown).
+        if (selectMode) {
+          const wasSelected = selection.has(blockEl.dataset.blockId);
+          startMove(blockEl, col, e.clientY);
+          moveSelectPress = wasSelected;
           return;
         }
 
@@ -1425,7 +1437,13 @@ main { max-width: 1400px; }
       const deltas = endMove();
       // True click (block never moved) → select it + show popup.
       // Drag that returned to origin → no-op deltas, cancels silently.
-      if (!moveEverMoved) {
+      const selectPress = moveSelectPress;
+      moveSelectPress = null;
+      if (!moveEverMoved && selectPress !== null) {
+        // startMove added the block; a press on an already selected one removes it
+        if (selectPress) selection.delete(moveBlockEl.dataset.blockId);
+        renderSelection();
+      } else if (!moveEverMoved) {
         clickBlock(moveBlockEl, e.clientX, e.clientY);
       } else {
         commitMove(deltas);
@@ -1462,6 +1480,7 @@ main { max-width: 1400px; }
       drawPendEl = null;
     } else if (mode === 'moving') {
       endMove();
+      moveSelectPress = null;
     } else if (mode === 'resizing') {
       resizeBlockEl.style.opacity = '';
       resizePendEl?.remove();
